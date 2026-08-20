@@ -19,10 +19,6 @@ func (s *Service) Release(id int64, requestID string) (domain.Network, error) {
 	}
 	oldStatus := n.Status
 	oldOwner := n.Owner
-	// Warm the snapshot cache before the transaction so the before_snapshot
-	// below reuses the same cached map instance. The cached owner pointer keeps
-	// referencing the pre-release owner even after n.Owner is cleared below.
-	n.Snapshot()
 	err = s.tx(func(tx *sql.Tx) error {
 		if err := s.store.ReleaseNetwork(tx, n.ID, s.now()); err != nil {
 			return err

@@ -39,11 +39,6 @@ type Network struct {
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
-
-	// cachedSnapshot holds the lazily built snapshot map for this value. It is
-	// populated on the first Snapshot call and then reused verbatim, so the
-	// pointers captured inside remain aliases of this Network's pointer fields.
-	cachedSnapshot map[string]any
 }
 
 // ChangeLog records one auditable mutation of a network.
@@ -68,29 +63,54 @@ type Node struct {
 
 // Snapshot returns a JSON-friendly map of the key auditable fields of a
 // network, used to populate change_log details without leaking internal
-// (database-only) fields. The map is built once and cached on the receiver so
-// repeated calls return the exact same map instance whose scalar pointers
-// (name, description, purpose, owner, expires_at) stay bound to whatever the
-// receiver's pointer fields referenced at the time of the first call.
+// (database-only) fields. It builds a fresh map on every call so the scalar
+// pointers (name, description, purpose, owner, expires_at) always reflect the
+// receiver's current field values at call time, never a stale snapshot frozen
+// at an earlier mutation. Each scalar pointer is dereferenced into its plain
+// value (and a nil pointer into an untyped nil), so a nil field round-trips as
+// a nil map entry rather than a typed nil pointer hiding inside an interface.
 func (n *Network) Snapshot() map[string]any {
-	if n.cachedSnapshot != nil {
-		return n.cachedSnapshot
-	}
-	n.cachedSnapshot = map[string]any{
+	return map[string]any{
 		"id":             n.ID,
 		"cidr":           n.CIDR,
 		"prefix_len":     n.PrefixLen,
 		"network_addr":   n.NetworkAddr,
 		"broadcast_addr": n.BroadcastAddr,
 		"capacity":       n.Capacity,
-		"parent_id":      n.ParentID,
+		"parent_id":      derefInt64(n.ParentID),
 		"status":         string(n.Status),
-		"name":           n.Name,
-		"description":    n.Description,
-		"purpose":        n.Purpose,
-		"owner":          n.Owner,
+		"name":           derefStr(n.Name),
+		"description":    derefStr(n.Description),
+		"purpose":        derefStr(n.Purpose),
+		"owner":          derefStr(n.Owner),
 		"depth":          n.Depth,
-		"expires_at":     n.ExpiresAt,
+		"expires_at":     derefTime(n.ExpiresAt),
 	}
-	return n.cachedSnapshot
+}
+
+// derefStr returns the string a *string points at, or an untyped nil when the
+// pointer is nil so callers comparing against nil see nil rather than a typed
+// nil pointer wrapped in an interface.
+func derefStr(p *string) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func derefInt64(p *int64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func derefTime(p *time.Time) any {
+	if p == nil {
+		return nil
+	}
+	// Mirror store.NormalizeDetail's *time.Time handling so the snapshot's
+	// expires_at serializes identically whether read directly or persisted
+	// through the change-log detail normalizer.
+	return p.UTC().Format(time.RFC3339)
 }

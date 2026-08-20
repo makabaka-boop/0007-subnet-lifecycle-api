@@ -68,11 +68,8 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string) (dom
 		return result, nil
 	}
 
-	// Prime the snapshot cache while the receiver still references the
-	// pre-mutation owner, then redirect Owner to the new value. The cached
-	// snapshot keeps the earlier owner pointer, so the change-log detail below
-	// reflects the pre-allocation owner rather than the new one.
-	result.Snapshot()
+	// Assign the new owner so the change-log snapshot below reflects the
+	// resulting post-allocation state rather than the pre-mutation owner.
 	result.Owner = &owner
 
 	err = s.tx(func(tx *sql.Tx) error {
