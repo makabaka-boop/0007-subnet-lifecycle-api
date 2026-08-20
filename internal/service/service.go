@@ -2,7 +2,6 @@ package service
 
 import (
 	"database/sql"
-	"encoding/json"
 	"time"
 
 	"subnet-lifecycle/internal/domain"
@@ -70,7 +69,7 @@ type SplitResult struct {
 func (s *Service) now() time.Time { return s.clock() }
 
 func changeLog(netID int64, action string, before, after domain.Status, ownerBefore, ownerAfter *string, detail any, requestID string) domain.ChangeLog {
-	d, _ := json.Marshal(detail)
+	d, _ := store.NormalizeDetail(detail)
 	return domain.ChangeLog{
 		NetworkID:    netID,
 		Action:       action,

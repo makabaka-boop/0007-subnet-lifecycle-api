@@ -59,14 +59,21 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string) (dom
 	// Compute the resulting in-memory state for both dry-run and real paths.
 	result := n
 	result.Status = target
-	result.Owner = &owner
 	result.Purpose = purpose
 	result.ExpiresAt = req.ExpiresAt
 	result.UpdatedAt = s.now()
 
 	if req.DryRun {
+		result.Owner = &owner
 		return result, nil
 	}
+
+	// Prime the snapshot cache while the receiver still references the
+	// pre-mutation owner, then redirect Owner to the new value. The cached
+	// snapshot keeps the earlier owner pointer, so the change-log detail below
+	// reflects the pre-allocation owner rather than the new one.
+	result.Snapshot()
+	result.Owner = &owner
 
 	err = s.tx(func(tx *sql.Tx) error {
 		if err := s.store.UpdateNetworkStatus(tx, n.ID, target, purpose, &owner, s.now()); err != nil {

@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
+	"time"
 
 	"subnet-lifecycle/internal/domain"
 )
@@ -23,6 +25,58 @@ func scanChange(row interface{ Scan(...any) error }) (domain.ChangeLog, error) {
 	c.OwnerAfter = nsPtr(ownerAfter)
 	c.Detail = detail.String
 	return c, nil
+}
+
+// NormalizeDetail renders a change-log detail payload into a deterministic
+// JSON document. Because many change-log details embed Network.Snapshot()
+// maps, the payload can still alias *string and *time.Time pointers that are
+// owned by the originating Network value. Materializing those scalars here
+// decouples the persisted audit row from the in-memory network value that
+// produced it, so the persisted detail is whatever the payload contained at
+// serialization time rather than a live view of later field mutations.
+func NormalizeDetail(payload any) (string, error) {
+	if payload == nil {
+		return "null", nil
+	}
+	normalized := normalizeDetailNode(payload)
+	b, err := json.Marshal(normalized)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// normalizeDetailNode walks a detail payload and returns a deep, pointer-free
+// copy: maps and slices are re-allocated so the result owns its storage,
+// *string is dereferenced to a plain string (or nil), and *time.Time is
+// rendered into its canonical RFC3339 representation.
+func normalizeDetailNode(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = normalizeDetailNode(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = normalizeDetailNode(val)
+		}
+		return out
+	case *string:
+		if t == nil {
+			return nil
+		}
+		return *t
+	case *time.Time:
+		if t == nil {
+			return nil
+		}
+		return t.UTC().Format(time.RFC3339)
+	default:
+		return v
+	}
 }
 
 // InsertChange appends one change_log row inside the given transaction.

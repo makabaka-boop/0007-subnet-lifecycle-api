@@ -39,6 +39,11 @@ type Network struct {
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
+
+	// cachedSnapshot holds the lazily built snapshot map for this value. It is
+	// populated on the first Snapshot call and then reused verbatim, so the
+	// pointers captured inside remain aliases of this Network's pointer fields.
+	cachedSnapshot map[string]any
 }
 
 // ChangeLog records one auditable mutation of a network.
@@ -63,9 +68,15 @@ type Node struct {
 
 // Snapshot returns a JSON-friendly map of the key auditable fields of a
 // network, used to populate change_log details without leaking internal
-// (database-only) fields.
-func (n Network) Snapshot() map[string]any {
-	return map[string]any{
+// (database-only) fields. The map is built once and cached on the receiver so
+// repeated calls return the exact same map instance whose scalar pointers
+// (name, description, purpose, owner, expires_at) stay bound to whatever the
+// receiver's pointer fields referenced at the time of the first call.
+func (n *Network) Snapshot() map[string]any {
+	if n.cachedSnapshot != nil {
+		return n.cachedSnapshot
+	}
+	n.cachedSnapshot = map[string]any{
 		"id":             n.ID,
 		"cidr":           n.CIDR,
 		"prefix_len":     n.PrefixLen,
@@ -81,4 +92,5 @@ func (n Network) Snapshot() map[string]any {
 		"depth":          n.Depth,
 		"expires_at":     n.ExpiresAt,
 	}
+	return n.cachedSnapshot
 }
