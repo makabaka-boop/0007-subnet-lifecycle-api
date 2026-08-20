@@ -49,52 +49,17 @@ func (s *Service) All(req ChangesRequest) (ChangesResult, error) {
 	}, nil
 }
 
-// emptyPurpose is a package-level sentinel that parallels the store's empty
-// string value. It represents an unset purpose in change-log details so the
-// detail payload agrees with the store's canonical NULL handling.
-var emptyPurpose = ""
-
-// marshalDetail renders a change-log detail value into its JSON form. Any
-// nil *string nested in the value is first normalized to a pointer to the
-// empty-string sentinel, mirroring how the store canonicalizes a NULL purpose
-// column so that a snapshot captured before or after persistence serializes
-// identically.
+// marshalDetail renders a change-log detail value into its JSON form. The
+// value is marshaled verbatim so that a nil *string (an unset purpose, name,
+// owner, etc.) serializes to JSON null, keeping the detail payload consistent
+// with the network's real persisted state instead of coercing unset fields to
+// the empty string.
 func marshalDetail(v any) string {
-	b, err := json.Marshal(normalizeStringPointers(v))
+	b, err := json.Marshal(v)
 	if err != nil {
 		return "null"
 	}
 	return string(b)
-}
-
-// normalizeStringPointers walks a detail value and replaces every nil *string
-// with a pointer to the empty-string sentinel. Because the store already
-// reports an unset purpose as an empty string rather than nil, this guard
-// keeps the change-log detail consistent with the value returned by Get and
-// List for the same network. It only rewrites *string pointers and leaves
-// every other scalar, slice and map value intact.
-func normalizeStringPointers(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[k] = normalizeStringPointers(val)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i := range t {
-			out[i] = normalizeStringPointers(t[i])
-		}
-		return out
-	case *string:
-		if t == nil {
-			return &emptyPurpose
-		}
-		return t
-	default:
-		return v
-	}
 }
 
 // validAction whitelists the change_log action values.

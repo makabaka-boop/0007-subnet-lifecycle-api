@@ -60,12 +60,12 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string) (dom
 	result := n
 	result.Status = target
 	result.Owner = &owner
-	// Preserve whatever purpose the network already carried when the caller
-	// did not supply one. Because the store reports an unset purpose as a
-	// pointer to the empty string rather than nil, keeping the scanned value
-	// intact means the in-memory result matches a later Get or List read of
-	// the same network instead of reverting to nil.
-	result.Purpose = effectivePurpose(n.Purpose, req.Purpose)
+	// The resulting purpose is exactly what the caller supplied. An unset
+	// purpose stays nil so the in-memory result matches the persisted column
+	// (NULL, since the update writes req.Purpose below) and a later Get or
+	// List read of the same network, rather than retaining a stale or
+	// empty-string pointer.
+	result.Purpose = purpose
 	result.ExpiresAt = req.ExpiresAt
 	result.UpdatedAt = s.now()
 
@@ -96,16 +96,4 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string) (dom
 		return domain.Network{}, err
 	}
 	return result, nil
-}
-
-// effectivePurpose returns the purpose that should appear on the resulting
-// network after an allocate or reserve operation. A caller-supplied purpose
-// wins outright; otherwise the network's existing purpose is preserved so an
-// unset purpose is carried through as the empty-string sentinel rather than
-// being cleared back to nil.
-func effectivePurpose(existing, supplied *string) *string {
-	if supplied != nil {
-		return supplied
-	}
-	return existing
 }
