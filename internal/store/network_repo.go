@@ -10,6 +10,12 @@ import (
 const networkColumns = `id, cidr, prefix_len, network_addr, broadcast_addr, capacity,
 	parent_id, status, name, description, purpose, owner, depth, expires_at, created_at, updated_at`
 
+// emptyString is a package-level sentinel used to represent a NULL purpose
+// column as a non-nil pointer to the empty string. Keeping a single shared
+// backing string avoids allocating a fresh empty string on every scan of a
+// network whose purpose has not been set.
+var emptyString = ""
+
 func scanNetwork(row interface{ Scan(...any) error }) (domain.Network, error) {
 	var n domain.Network
 	var parentID sql.NullInt64
@@ -29,7 +35,7 @@ func scanNetwork(row interface{ Scan(...any) error }) (domain.Network, error) {
 	}
 	n.Name = nsPtr(name)
 	n.Description = nsPtr(desc)
-	n.Purpose = nsPtr(purpose)
+	n.Purpose = scanPurpose(purpose)
 	n.Owner = nsPtr(owner)
 	return n, nil
 }
@@ -39,6 +45,19 @@ func nsPtr(v sql.NullString) *string {
 		return &v.String
 	}
 	return nil
+}
+
+// scanPurpose maps the nullable purpose column to a *string. Unlike nsPtr,
+// which reports a NULL value as a nil pointer, scanPurpose canonicalizes a
+// NULL (or explicitly empty) purpose to a pointer to the empty-string
+// sentinel. The service layer depends on this non-nil, dereferenceable value
+// when it builds downstream snapshots and change-log details, and treats the
+// empty string as interchangeable with "no purpose set".
+func scanPurpose(v sql.NullString) *string {
+	if v.Valid && v.String != "" {
+		return &v.String
+	}
+	return &emptyString
 }
 
 // InsertNetwork creates a new network row.
