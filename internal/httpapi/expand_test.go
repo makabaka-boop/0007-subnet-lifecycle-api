@@ -2,10 +2,16 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"subnet-lifecycle/internal/service"
+	"subnet-lifecycle/internal/store"
 )
 
 func TestListEndpoint(t *testing.T) {
@@ -58,6 +64,116 @@ func TestDryRunEndpoints(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &res)
 	if res.Meta["total"].(float64) != 0 {
 		t.Fatalf("dry-run should not persist")
+	}
+}
+
+func TestAllocateDryRunUsesRequestContextAndReleasesSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir+"/test.db", 5000)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := NewRouter(service.New(st, 8, 30))
+
+	create := doJSON(t, h, "POST", "/api/v1/networks", map[string]any{"cidr": "10.0.0.0/24"})
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create = %d body=%s", create.Code, create.Body.String())
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+
+	// Capacity, lifecycle state, and expiry validation must remain visible at
+	// the API boundary with their documented business errors.
+	rec := doJSON(t, h, "POST", "/api/v1/networks/"+itoa64(created.ID)+"/allocate-dry-run", map[string]any{
+		"owner":              "team-a",
+		"requested_capacity": 300,
+	})
+	assertDryRunError(t, rec, http.StatusConflict, "capacity_exceeded")
+
+	rec = doJSON(t, h, "POST", "/api/v1/networks/"+itoa64(created.ID)+"/allocate-dry-run", map[string]any{
+		"owner":        "team-b",
+		"reserve_only": true,
+		"expires_at":   time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano),
+	})
+	assertDryRunError(t, rec, http.StatusBadRequest, "invalid_prefix")
+
+	rec = doJSON(t, h, "POST", "/api/v1/networks/"+itoa64(created.ID)+"/allocate", map[string]any{"owner": "team-a"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("allocate = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, "POST", "/api/v1/networks/"+itoa64(created.ID)+"/allocate-dry-run", map[string]any{
+		"owner": "team-b",
+	})
+	assertDryRunError(t, rec, http.StatusConflict, "invalid_state")
+
+	// Recreate an available network for the successful preview required by the
+	// request, then verify its response and that no allocation was persisted.
+	create = doJSON(t, h, "POST", "/api/v1/networks", map[string]any{"cidr": "10.0.1.0/24"})
+	if create.Code != http.StatusCreated {
+		t.Fatalf("second create = %d body=%s", create.Code, create.Body.String())
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode second create response: %v", err)
+	}
+
+	rec = doJSON(t, h, "POST", "/api/v1/networks/"+itoa64(created.ID)+"/allocate-dry-run", map[string]any{
+		"owner":              "team-a",
+		"requested_capacity": 1,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("allocate dry-run = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var preview struct {
+		Status    string  `json:"status"`
+		Owner     *string `json:"owner"`
+		Capacity  int64   `json:"capacity"`
+		ExpiresAt *string `json:"expires_at"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("decode dry-run response: %v", err)
+	}
+	if preview.Status != "allocated" || preview.Owner == nil || *preview.Owner != "team-a" || preview.Capacity != 254 || preview.ExpiresAt != nil {
+		t.Fatalf("unexpected dry-run preview: %s", rec.Body.String())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	var persistedStatus string
+	var count int
+	if err := st.DB().QueryRowContext(ctx,
+		"SELECT status, (SELECT COUNT(*) FROM networks) FROM networks WHERE id = ?", created.ID).
+		Scan(&persistedStatus, &count); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("database connection remained occupied after successful dry-run: %v", err)
+		}
+		t.Fatalf("database read after dry-run: %v", err)
+	}
+	if persistedStatus != "available" {
+		t.Fatalf("dry-run persisted status = %q, want available", persistedStatus)
+	}
+	if count != 2 {
+		t.Fatalf("network count = %d, want 2", count)
+	}
+}
+
+func assertDryRunError(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int, wantCode string) {
+	t.Helper()
+	if rec.Code != wantStatus {
+		t.Fatalf("dry-run error status = %d, want %d body=%s", rec.Code, wantStatus, rec.Body.String())
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode dry-run error: %v", err)
+	}
+	if body.Code != wantCode {
+		t.Fatalf("dry-run error code = %q, want %q", body.Code, wantCode)
 	}
 }
 
