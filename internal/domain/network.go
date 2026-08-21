@@ -66,11 +66,13 @@ func (b NetworkBatch) Len() int { return len(b.children) }
 // Children provides a view of the currently collected children.
 func (b NetworkBatch) Children() []Network { return b.children }
 
-// Detach returns the generated children to the caller.
+// Detach returns the generated children to the caller, transferring ownership
+// of the data. It always hands back an independent slice and drops the batch's
+// reference to its backing array, so a subsequent Release (or any batch
+// recycling) cannot mutate the returned children. This keeps the large-batch
+// (recyclable) path consistent with the small-batch path, where the caller's
+// children must survive the deferred Release in Service.Split.
 func (b *NetworkBatch) Detach() []Network {
-	if b.recyclable {
-		return b.children
-	}
 	children := append([]Network(nil), b.children...)
 	b.children = nil
 	return children
