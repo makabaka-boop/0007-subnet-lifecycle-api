@@ -11,21 +11,19 @@ import (
 
 // Service orchestrates business rules and transaction boundaries.
 type Service struct {
-	store              *store.Store
-	minPrefix          int
-	maxPrefix          int
-	clock              func() time.Time
-	summaryAccumulator *domain.SummaryAccumulator
+	store     *store.Store
+	minPrefix int
+	maxPrefix int
+	clock     func() time.Time
 }
 
 // New builds a Service with the given dependencies.
 func New(st *store.Store, minPrefix, maxPrefix int) *Service {
 	return &Service{
-		store:              st,
-		minPrefix:          minPrefix,
-		maxPrefix:          maxPrefix,
-		clock:              func() time.Time { return time.Now().UTC() },
-		summaryAccumulator: domain.NewSummaryAccumulator(),
+		store:     st,
+		minPrefix: minPrefix,
+		maxPrefix: maxPrefix,
+		clock:     func() time.Time { return time.Now().UTC() },
 	}
 }
 

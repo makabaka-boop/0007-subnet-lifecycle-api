@@ -5,12 +5,17 @@ import "subnet-lifecycle/internal/domain"
 // Summary computes aggregate allocation statistics across the whole database.
 // Utilization is the fraction of networks that are currently occupied
 // (allocated or reserved) relative to the total number of registrations.
+//
+// A fresh accumulator is built per call: FillSummaryAccumulator adds the three
+// aggregate scans into the accumulator it is given, so reusing a shared
+// accumulator across calls would accumulate stale state and double-count rows
+// on every subsequent request.
 func (s *Service) Summary() (domain.Summary, error) {
-	if err := s.store.FillSummaryAccumulator(s.summaryAccumulator); err != nil {
+	acc := domain.NewSummaryAccumulator()
+	if err := s.store.FillSummaryAccumulator(acc); err != nil {
 		return domain.Summary{}, err
 	}
 
-	acc := s.summaryAccumulator
 	sum := domain.Summary{
 		Available: acc.StatusCounts[domain.StatusAvailable],
 		Reserved:  acc.StatusCounts[domain.StatusReserved],
