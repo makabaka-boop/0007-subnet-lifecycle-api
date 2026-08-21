@@ -25,6 +25,11 @@ func scanChange(row interface{ Scan(...any) error }) (domain.ChangeLog, error) {
 	return c, nil
 }
 
+// changeDetail returns the detail text to persist for a change-log row.
+func changeDetail(c domain.ChangeLog) string {
+	return c.Detail
+}
+
 // InsertChange appends one change_log row inside the given transaction.
 func (s *Store) InsertChange(tx *sql.Tx, c domain.ChangeLog) error {
 	_, err := tx.Exec(`
@@ -32,7 +37,7 @@ INSERT INTO change_log (network_id, action, before_status, after_status,
 	owner_before, owner_after, detail, request_id, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.NetworkID, c.Action, string(c.BeforeStatus), string(c.AfterStatus),
-		c.OwnerBefore, c.OwnerAfter, c.Detail, c.RequestID, c.CreatedAt)
+		c.OwnerBefore, c.OwnerAfter, changeDetail(c), c.RequestID, c.CreatedAt)
 	return err
 }
 

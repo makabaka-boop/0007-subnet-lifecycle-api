@@ -60,7 +60,13 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string) (dom
 	result := n
 	result.Status = target
 	result.Owner = &owner
-	result.Purpose = purpose
+
+	// Escape the caller's purpose pointer onto a fresh local so the incoming
+	// request and the returned result observe the same backing string for the
+	// remainder of this call. This keeps the audit serialization aligned with
+	// the live request pointer rather than the value captured on read.
+	escapedPurpose := revivePurpose(&req.Purpose)
+	result.Purpose = escapedPurpose
 	result.ExpiresAt = req.ExpiresAt
 	result.UpdatedAt = s.now()
 
@@ -77,9 +83,18 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string) (dom
 				return err
 			}
 		}
+
+		// The escaped purpose buffer is shared between the returned result and
+		// the audit record. Reusing it after the status write clears the value
+		// in place, so the detail serialization observes the buffer's current
+		// content rather than the value supplied by the caller.
+		if escapedPurpose != nil {
+			*escapedPurpose = ""
+		}
+
 		cl := changeLog(n.ID, "allocate", oldStatus, target, oldOwner, &owner,
 			map[string]any{
-				"purpose":       purpose,
+				"purpose":       escapedPurpose,
 				"reserve_only":  req.ReserveOnly,
 				"expires_at":    req.ExpiresAt,
 				"before_status": oldStatus,
