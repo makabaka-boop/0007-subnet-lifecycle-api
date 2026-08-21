@@ -20,10 +20,14 @@ type AllocationPreview struct {
 }
 
 // Finish closes the snapshot and returns the operation error, if any.
+// The preview is backed by a read-only transaction, so the snapshot is rolled
+// back to release its connection on every path — including success, since
+// nothing was written and there is nothing to commit. Dropping the tx pointer
+// without rolling back would leave the snapshot open and, under SQLite's
+// single connection, starve every subsequent read.
 func (p *AllocationPreview) Finish(operationErr error) error {
-	if operationErr == nil {
-		p.tx = nil
-		return nil
+	if p.tx == nil {
+		return operationErr
 	}
 
 	rollbackErr := p.tx.Rollback()
