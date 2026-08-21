@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"database/sql"
 
 	"subnet-lifecycle/internal/domain"
@@ -12,12 +13,53 @@ import (
 // background reaper will later enforce. DryRun runs the full validation and
 // computes the resulting state without persisting anything.
 func (s *Service) Allocate(id int64, req AllocateRequest, requestID string) (domain.Network, error) {
-	if req.Owner == "" {
-		return domain.Network{}, domain.NewError(domain.CodeInvalidPrefix, "owner is required")
+	if req.DryRun {
+		return s.DryRunAllocate(context.Background(), id, req)
 	}
+
 	n, err := s.store.GetNetworkByID(id)
 	if err != nil {
 		return domain.Network{}, domain.NewError(domain.CodeNetworkNotFound, "network not found")
+	}
+	result, err := s.allocationResult(n, req)
+	if err != nil {
+		return domain.Network{}, err
+	}
+
+	owner := req.Owner
+	oldOwner := n.Owner
+	oldStatus := n.Status
+	target := result.Status
+	purpose := req.Purpose
+
+	err = s.tx(func(tx *sql.Tx) error {
+		if err := s.store.UpdateNetworkStatus(tx, n.ID, target, purpose, &owner, s.now()); err != nil {
+			return err
+		}
+		if req.ExpiresAt != nil {
+			if err := s.store.UpdateNetworkExpiry(tx, n.ID, req.ExpiresAt, s.now()); err != nil {
+				return err
+			}
+		}
+		cl := changeLog(n.ID, "allocate", oldStatus, target, oldOwner, &owner,
+			map[string]any{
+				"purpose":       purpose,
+				"reserve_only":  req.ReserveOnly,
+				"expires_at":    req.ExpiresAt,
+				"before_status": oldStatus,
+				"snapshot":      result.Snapshot(),
+			}, requestID)
+		return s.store.InsertChange(tx, cl)
+	})
+	if err != nil {
+		return domain.Network{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) allocationResult(n domain.Network, req AllocateRequest) (domain.Network, error) {
+	if req.Owner == "" {
+		return domain.Network{}, domain.NewError(domain.CodeInvalidPrefix, "owner is required")
 	}
 	if n.Status != domain.StatusAvailable && n.Status != domain.StatusReserved {
 		return domain.Network{}, domain.NewError(domain.CodeInvalidState,
@@ -51,44 +93,11 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string) (dom
 		}
 	}
 
-	owner := req.Owner
-	oldOwner := n.Owner
-	oldStatus := n.Status
-	purpose := req.Purpose
-
-	// Compute the resulting in-memory state for both dry-run and real paths.
 	result := n
 	result.Status = target
-	result.Owner = &owner
-	result.Purpose = purpose
+	result.Owner = &req.Owner
+	result.Purpose = req.Purpose
 	result.ExpiresAt = req.ExpiresAt
 	result.UpdatedAt = s.now()
-
-	if req.DryRun {
-		return result, nil
-	}
-
-	err = s.tx(func(tx *sql.Tx) error {
-		if err := s.store.UpdateNetworkStatus(tx, n.ID, target, purpose, &owner, s.now()); err != nil {
-			return err
-		}
-		if req.ExpiresAt != nil {
-			if err := s.store.UpdateNetworkExpiry(tx, n.ID, req.ExpiresAt, s.now()); err != nil {
-				return err
-			}
-		}
-		cl := changeLog(n.ID, "allocate", oldStatus, target, oldOwner, &owner,
-			map[string]any{
-				"purpose":       purpose,
-				"reserve_only":  req.ReserveOnly,
-				"expires_at":    req.ExpiresAt,
-				"before_status": oldStatus,
-				"snapshot":      result.Snapshot(),
-			}, requestID)
-		return s.store.InsertChange(tx, cl)
-	})
-	if err != nil {
-		return domain.Network{}, err
-	}
 	return result, nil
 }

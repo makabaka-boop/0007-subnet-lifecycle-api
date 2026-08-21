@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"subnet-lifecycle/internal/domain"
@@ -9,6 +11,28 @@ import (
 
 const networkColumns = `id, cidr, prefix_len, network_addr, broadcast_addr, capacity,
 	parent_id, status, name, description, purpose, owner, depth, expires_at, created_at, updated_at`
+
+// AllocationPreview holds a network read from a consistent transaction
+// snapshot while allocation rules are evaluated.
+type AllocationPreview struct {
+	Network domain.Network
+	tx      *sql.Tx
+}
+
+// Finish closes the snapshot and returns the operation error, if any.
+func (p *AllocationPreview) Finish(operationErr error) error {
+	if operationErr == nil {
+		p.tx = nil
+		return nil
+	}
+
+	rollbackErr := p.tx.Rollback()
+	p.tx = nil
+	if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+		return rollbackErr
+	}
+	return operationErr
+}
 
 func scanNetwork(row interface{ Scan(...any) error }) (domain.Network, error) {
 	var n domain.Network
@@ -84,6 +108,23 @@ func (s *Store) ReleaseNetwork(tx *sql.Tx, id int64, updatedAt time.Time) error 
 func (s *Store) GetNetworkByID(id int64) (domain.Network, error) {
 	row := s.db.QueryRow(`SELECT `+networkColumns+` FROM networks WHERE id = ?`, id)
 	return scanNetwork(row)
+}
+
+// BeginAllocationPreview opens a read-only snapshot and loads the network
+// whose prospective allocation will be evaluated.
+func (s *Store) BeginAllocationPreview(ctx context.Context, id int64) (*AllocationPreview, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+
+	n, err := scanNetwork(tx.QueryRowContext(ctx,
+		`SELECT `+networkColumns+` FROM networks WHERE id = ?`, id))
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return &AllocationPreview{Network: n, tx: tx}, nil
 }
 
 // Ancestors returns the ids of every ancestor of the given network, walking

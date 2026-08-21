@@ -35,7 +35,7 @@ func (h *networkHandler) dryRunAllocate(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
-	n, err := h.svc.DryRunAllocate(id, req)
+	n, err := h.svc.DryRunAllocate(r.Context(), id, req)
 	if err != nil {
 		writeError(w, err)
 		return
