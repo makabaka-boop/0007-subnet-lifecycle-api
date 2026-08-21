@@ -41,6 +41,49 @@ type Network struct {
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
+const smallNetworkBatch = 16
+
+// NetworkBatch collects generated children while a split is persisted.
+type NetworkBatch struct {
+	children   []Network
+	recyclable bool
+}
+
+// NewNetworkBatch allocates storage for the expected number of children.
+func NewNetworkBatch(capacity int) NetworkBatch {
+	return NetworkBatch{
+		children:   make([]Network, 0, capacity),
+		recyclable: capacity > smallNetworkBatch,
+	}
+}
+
+// Append adds one generated child to the batch.
+func (b *NetworkBatch) Append(n Network) { b.children = append(b.children, n) }
+
+// Len reports the number of generated children.
+func (b NetworkBatch) Len() int { return len(b.children) }
+
+// Children provides a view of the currently collected children.
+func (b NetworkBatch) Children() []Network { return b.children }
+
+// Detach returns the generated children to the caller.
+func (b *NetworkBatch) Detach() []Network {
+	if b.recyclable {
+		return b.children
+	}
+	children := append([]Network(nil), b.children...)
+	b.children = nil
+	return children
+}
+
+// Release clears storage held by the batch.
+func (b *NetworkBatch) Release() {
+	if b.recyclable {
+		clear(b.children)
+	}
+	b.children = nil
+}
+
 // ChangeLog records one auditable mutation of a network.
 type ChangeLog struct {
 	ID           int64     `json:"id"`

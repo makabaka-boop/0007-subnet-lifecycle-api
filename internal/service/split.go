@@ -31,17 +31,20 @@ func (s *Service) Split(id int64, req SplitRequest, requestID string) (SplitResu
 	if err != nil {
 		return SplitResult{}, err
 	}
-	subs, err := ipam.Subnets(pref, req.NewPrefix)
+	subnets, err := ipam.NewSubnetSet(pref, req.NewPrefix)
 	if err != nil {
 		return SplitResult{}, err
 	}
+	defer subnets.Release()
 
-	var children []domain.Network
+	batch := domain.NewNetworkBatch(subnets.Len())
+	defer batch.Release()
 	err = s.tx(func(tx *sql.Tx) error {
 		if err := s.store.UpdateNetworkStatus(tx, parent.ID, domain.StatusSplit, nil, nil, s.now()); err != nil {
 			return err
 		}
-		for _, sub := range subs {
+		for i := 0; i < subnets.Len(); i++ {
+			sub := subnets.At(i)
 			prefixLen, netAddr, bcast, capacity, err := ipam.Parse(sub.String())
 			if err != nil {
 				return err
@@ -63,20 +66,20 @@ func (s *Service) Split(id int64, req SplitRequest, requestID string) (SplitResu
 				return err
 			}
 			child.ID = childID
+			batch.Append(child)
 			cl := changeLog(childID, "split", "", domain.StatusAvailable, nil, nil,
 				child.Snapshot(), requestID)
 			if err := s.store.InsertChange(tx, cl); err != nil {
 				return err
 			}
-			children = append(children, child)
 		}
 		cl := changeLog(parent.ID, "split", domain.StatusAvailable, domain.StatusSplit, nil, nil,
-			map[string]any{"new_prefix": req.NewPrefix, "children": len(children), "snapshot": parent.Snapshot()}, requestID)
+			map[string]any{"new_prefix": req.NewPrefix, "children": batch.Len(), "snapshot": parent.Snapshot()}, requestID)
 		return s.store.InsertChange(tx, cl)
 	})
 	if err != nil {
 		return SplitResult{}, err
 	}
 	parent.Status = domain.StatusSplit
-	return SplitResult{Parent: parent, Children: children}, nil
+	return SplitResult{Parent: parent, Children: batch.Detach()}, nil
 }
