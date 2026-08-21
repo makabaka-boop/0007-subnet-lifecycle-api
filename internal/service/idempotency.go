@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"database/sql"
 	"time"
 
@@ -16,11 +17,12 @@ type IdempotencyReplay struct {
 // CheckIdempotent looks up a request id previously recorded for the given
 // action. When found it returns the stored status and body so the caller can
 // replay the exact response without re-executing the business operation.
-func (s *Service) CheckIdempotent(requestID, action string) (IdempotencyReplay, bool, error) {
+func (s *Service) CheckIdempotent(requestID, action string, contexts ...context.Context) (IdempotencyReplay, bool, error) {
 	if requestID == "" {
 		return IdempotencyReplay{}, false, nil
 	}
-	rec, ok, err := s.store.GetRequest(requestID)
+	ctx := operationContext(contexts)
+	rec, ok, err := s.store.GetRequest(requestID, ctx)
 	if err != nil || !ok {
 		return IdempotencyReplay{}, ok, err
 	}
@@ -36,17 +38,18 @@ func (s *Service) CheckIdempotent(requestID, action string) (IdempotencyReplay, 
 // request carrying the same id is replayed. It is a no-op for empty ids and
 // commits atomically: if the id already exists the insert fails and the
 // result is discarded (the first writer wins).
-func (s *Service) RecordIdempotent(requestID, action string, statusCode int, body []byte) error {
+func (s *Service) RecordIdempotent(requestID, action string, statusCode int, body []byte, contexts ...context.Context) error {
 	if requestID == "" {
 		return nil
 	}
-	return s.tx(func(tx *sql.Tx) error {
+	ctx := operationContext(contexts)
+	return s.txContext(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		return s.store.InsertRequest(tx, store.RequestRecord{
 			RequestID:    requestID,
 			Action:       action,
 			StatusCode:   statusCode,
 			ResponseBody: string(body),
 			CreatedAt:    time.Now().UTC(),
-		})
+		}, ctx)
 	})
 }

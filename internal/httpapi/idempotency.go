@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -15,6 +16,18 @@ func replayResponse(w http.ResponseWriter, replay service.IdempotencyReplay) {
 	_, _ = w.Write(replay.Body)
 }
 
+// idempotencyRecordContext keeps request cancellation and deadlines attached
+// to the response record written after the business operation completes.
+func idempotencyRecordContext(parent context.Context) context.Context {
+	if _, ok := parent.Deadline(); !ok {
+		return parent
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	return ctx
+}
+
 // idempotentWrite wraps a write-capable handler with request-id replays. When
 // the request id has already completed for the given action, the stored
 // response is replayed verbatim. Otherwise exec runs (decoding the body and
@@ -24,7 +37,7 @@ func idempotentWrite(svc *service.Service, action string, exec func(r *http.Requ
 	return func(w http.ResponseWriter, r *http.Request) {
 		rid := requestID(r)
 
-		if replay, ok, err := svc.CheckIdempotent(rid, action); err != nil {
+		if replay, ok, err := svc.CheckIdempotent(rid, action, r.Context()); err != nil {
 			writeError(w, err)
 			return
 		} else if ok {
@@ -44,7 +57,8 @@ func idempotentWrite(svc *service.Service, action string, exec func(r *http.Requ
 		payload := buf.Bytes()
 
 		// Recording failure is non-fatal: the write already succeeded.
-		_ = svc.RecordIdempotent(rid, action, status, payload)
+		recordCtx := idempotencyRecordContext(r.Context())
+		_ = svc.RecordIdempotent(rid, action, status, payload, recordCtx)
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(status)

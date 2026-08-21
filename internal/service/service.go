@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"time"
@@ -69,6 +70,13 @@ type SplitResult struct {
 
 func (s *Service) now() time.Time { return s.clock() }
 
+func operationContext(contexts []context.Context) context.Context {
+	if len(contexts) > 0 && contexts[0] != nil {
+		return contexts[0]
+	}
+	return context.Background()
+}
+
 func changeLog(netID int64, action string, before, after domain.Status, ownerBefore, ownerAfter *string, detail any, requestID string) domain.ChangeLog {
 	d, _ := json.Marshal(detail)
 	return domain.ChangeLog{
@@ -95,4 +103,11 @@ func (s *Service) tx(fn func(*sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// txContext carries an operation context through the transaction callback.
+func (s *Service) txContext(ctx context.Context, fn func(context.Context, *sql.Tx) error) error {
+	return s.tx(func(tx *sql.Tx) error {
+		return fn(ctx, tx)
+	})
 }
