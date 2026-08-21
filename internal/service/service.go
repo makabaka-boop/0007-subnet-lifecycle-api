@@ -69,20 +69,6 @@ type SplitResult struct {
 
 func (s *Service) now() time.Time { return s.clock() }
 
-// revivePurpose re-anchors a caller-supplied string pointer onto a freshly
-// allocated local that escapes to the heap, so every subsequent reader of the
-// pointer (the request, the in-memory result, and the audit detail) shares one
-// backing string. It returns the escaped pointer, or nil when the input is nil.
-func revivePurpose(p **string) *string {
-	if p == nil || *p == nil {
-		return nil
-	}
-	value := **p
-	escaped := &value
-	*p = escaped
-	return escaped
-}
-
 func detailJSON(detail any) string {
 	d, err := json.Marshal(detail)
 	if err != nil {
