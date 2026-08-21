@@ -96,6 +96,68 @@ func TestFullLifecycleFlow(t *testing.T) {
 	}
 }
 
+func TestAllocatePurposePreservedInChanges(t *testing.T) {
+	h := newTestServer(t)
+
+	// Create 10.0.0.0/24.
+	rec := doJSON(t, h, "POST", "/api/v1/networks", map[string]any{"cidr": "10.0.0.0/24"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var root map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &root); err != nil {
+		t.Fatalf("unmarshal create: %v", err)
+	}
+	id := int64(root["id"].(float64))
+
+	// Allocate with a non-empty purpose.
+	rec = doJSON(t, h, "POST", "/api/v1/networks/"+itoa64(id)+"/allocate",
+		map[string]any{"owner": "alice", "purpose": "staging"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("allocate status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// The networks row purpose column must remain "staging".
+	rec = doJSON(t, h, "GET", "/api/v1/networks/"+itoa64(id), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var net struct {
+		Purpose *string `json:"purpose"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &net); err != nil {
+		t.Fatalf("unmarshal get: %v", err)
+	}
+	if net.Purpose == nil || *net.Purpose != "staging" {
+		t.Fatalf("networks.purpose = %v, want staging", net.Purpose)
+	}
+
+	// The allocate change log detail must also keep the original purpose.
+	rec = doJSON(t, h, "GET", "/api/v1/networks/"+itoa64(id)+"/changes?action=allocate", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("changes status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var changes struct {
+		Items []struct {
+			Action string `json:"action"`
+			Detail string `json:"detail"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &changes); err != nil {
+		t.Fatalf("unmarshal changes: %v", err)
+	}
+	if len(changes.Items) == 0 {
+		t.Fatalf("no allocate change log found; body=%s", rec.Body.String())
+	}
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(changes.Items[0].Detail), &detail); err != nil {
+		t.Fatalf("unmarshal detail %q: %v", changes.Items[0].Detail, err)
+	}
+	if detail["purpose"] != "staging" {
+		t.Fatalf("change_log.detail.purpose = %v, want staging; detail=%s", detail["purpose"], changes.Items[0].Detail)
+	}
+}
+
 func itoa64(n int64) string {
 	if n == 0 {
 		return "0"
