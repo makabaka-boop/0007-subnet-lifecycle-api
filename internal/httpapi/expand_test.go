@@ -78,6 +78,158 @@ func TestChangesEndpoints(t *testing.T) {
 	}
 }
 
+func TestSplitAuditDetailsMatchEachNetwork(t *testing.T) {
+	h := newTestServer(t)
+
+	type networkView struct {
+		ID        int64  `json:"id"`
+		CIDR      string `json:"cidr"`
+		PrefixLen int    `json:"prefix_len"`
+		ParentID  *int64 `json:"parent_id"`
+		Status    string `json:"status"`
+	}
+	type changeView struct {
+		NetworkID    int64  `json:"network_id"`
+		Action       string `json:"action"`
+		BeforeStatus string `json:"before_status"`
+		AfterStatus  string `json:"after_status"`
+		Detail       string `json:"detail"`
+		RequestID    string `json:"request_id"`
+	}
+	type changesView struct {
+		Items []changeView `json:"items"`
+		Meta  struct {
+			Total int `json:"total"`
+		} `json:"meta"`
+	}
+
+	rec := doJSON(t, h, http.MethodPost, "/api/v1/networks", map[string]any{"cidr": "10.20.0.0/24"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var created networkView
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+
+	const splitRequestID = "split-audit-details"
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(map[string]any{"new_prefix": 26}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/networks/"+itoa64(created.ID)+"/split", &body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Request-ID", splitRequestID)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("split status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var split struct {
+		Parent   networkView   `json:"parent"`
+		Children []networkView `json:"children"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &split); err != nil {
+		t.Fatalf("decode split response: %v", err)
+	}
+	if split.Parent.ID != created.ID || split.Parent.CIDR != "10.20.0.0/24" || split.Parent.Status != "split" {
+		t.Fatalf("split parent = %+v", split.Parent)
+	}
+	wantCIDRs := []string{"10.20.0.0/26", "10.20.0.64/26", "10.20.0.128/26", "10.20.0.192/26"}
+	if len(split.Children) != len(wantCIDRs) {
+		t.Fatalf("children = %d, want %d", len(split.Children), len(wantCIDRs))
+	}
+	for i, child := range split.Children {
+		if child.CIDR != wantCIDRs[i] || child.PrefixLen != 26 || child.Status != "available" ||
+			child.ParentID == nil || *child.ParentID != created.ID {
+			t.Errorf("child[%d] = %+v, want cidr=%s prefix=26 parent_id=%d status=available",
+				i, child, wantCIDRs[i], created.ID)
+		}
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/v1/changes?action=split&request_id="+splitRequestID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("all split changes status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var allChanges changesView
+	if err := json.Unmarshal(rec.Body.Bytes(), &allChanges); err != nil {
+		t.Fatalf("decode all split changes: %v", err)
+	}
+	if allChanges.Meta.Total != 5 || len(allChanges.Items) != 5 {
+		t.Fatalf("split changes = total %d items %d, want 5", allChanges.Meta.Total, len(allChanges.Items))
+	}
+
+	networks := append([]networkView{split.Parent}, split.Children...)
+	for i, network := range networks {
+		network := network
+		t.Run(network.CIDR, func(t *testing.T) {
+			rec := doJSON(t, h, http.MethodGet,
+				"/api/v1/networks/"+itoa64(network.ID)+"/changes?action=split&request_id="+splitRequestID, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("changes status = %d body=%s", rec.Code, rec.Body.String())
+			}
+			var changes changesView
+			if err := json.Unmarshal(rec.Body.Bytes(), &changes); err != nil {
+				t.Fatalf("decode changes response: %v", err)
+			}
+			if changes.Meta.Total != 1 || len(changes.Items) != 1 {
+				t.Fatalf("changes = total %d items %d, want 1", changes.Meta.Total, len(changes.Items))
+			}
+			change := changes.Items[0]
+			if change.NetworkID != network.ID || change.Action != "split" || change.RequestID != splitRequestID {
+				t.Errorf("change identity = network_id %d action %q request_id %q", change.NetworkID, change.Action, change.RequestID)
+			}
+
+			beforeStatus, afterStatus := "", "available"
+			if i == 0 {
+				beforeStatus, afterStatus = "available", "split"
+			}
+			if change.BeforeStatus != beforeStatus || change.AfterStatus != afterStatus {
+				t.Errorf("change status = %q -> %q, want %q -> %q",
+					change.BeforeStatus, change.AfterStatus, beforeStatus, afterStatus)
+			}
+
+			var detail struct {
+				ID        int64  `json:"id"`
+				CIDR      string `json:"cidr"`
+				PrefixLen int    `json:"prefix_len"`
+				ParentID  *int64 `json:"parent_id"`
+				Status    string `json:"status"`
+				NewPrefix int    `json:"new_prefix"`
+				Children  int    `json:"children"`
+				Snapshot  *struct {
+					ID        int64  `json:"id"`
+					CIDR      string `json:"cidr"`
+					PrefixLen int    `json:"prefix_len"`
+					ParentID  *int64 `json:"parent_id"`
+					Status    string `json:"status"`
+				} `json:"snapshot"`
+			}
+			if err := json.Unmarshal([]byte(change.Detail), &detail); err != nil {
+				t.Fatalf("detail is not valid JSON: %v; detail=%q", err, change.Detail)
+			}
+
+			if i == 0 {
+				if detail.NewPrefix != 26 || detail.Children != 4 || detail.Snapshot == nil {
+					t.Fatalf("parent detail = %s", change.Detail)
+				}
+				if detail.Snapshot.ID != network.ID || detail.Snapshot.CIDR != network.CIDR ||
+					detail.Snapshot.PrefixLen != 24 || detail.Snapshot.ParentID != nil || detail.Snapshot.Status != "available" {
+					t.Errorf("parent snapshot = %+v, want id=%d cidr=%s prefix=24 status=available",
+						detail.Snapshot, network.ID, network.CIDR)
+				}
+				return
+			}
+
+			if detail.ID != network.ID || detail.CIDR != network.CIDR || detail.PrefixLen != 26 ||
+				detail.ParentID == nil || *detail.ParentID != created.ID || detail.Status != "available" {
+				t.Errorf("child snapshot = %s, want id=%d cidr=%s prefix=26 parent_id=%d status=available",
+					change.Detail, network.ID, network.CIDR, created.ID)
+			}
+		})
+	}
+}
+
 func TestIdempotentCreateReplay(t *testing.T) {
 	h := newTestServer(t)
 
