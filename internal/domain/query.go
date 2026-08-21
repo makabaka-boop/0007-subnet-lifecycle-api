@@ -54,6 +54,19 @@ type Summary struct {
 	ByPrefix    []PrefixBucket `json:"by_prefix"`
 }
 
+// SummaryAccumulator collects the rows produced by the summary aggregate
+// queries before they are exposed as an API response.
+type SummaryAccumulator struct {
+	StatusCounts map[Status]int64
+	ByDepth      []DepthBucket
+	ByPrefix     []PrefixBucket
+}
+
+// NewSummaryAccumulator creates an empty accumulator for summary queries.
+func NewSummaryAccumulator() *SummaryAccumulator {
+	return &SummaryAccumulator{StatusCounts: make(map[Status]int64)}
+}
+
 // DepthBucket aggregates counts for a single tree depth.
 type DepthBucket struct {
 	Depth     int   `json:"depth"`

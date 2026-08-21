@@ -6,24 +6,18 @@ import "subnet-lifecycle/internal/domain"
 // Utilization is the fraction of networks that are currently occupied
 // (allocated or reserved) relative to the total number of registrations.
 func (s *Service) Summary() (domain.Summary, error) {
-	counts, err := s.store.SummaryCounts()
-	if err != nil {
-		return domain.Summary{}, err
-	}
-	byDepth, err := s.store.SummaryByDepth()
-	if err != nil {
-		return domain.Summary{}, err
-	}
-	byPrefix, err := s.store.SummaryByPrefix()
-	if err != nil {
+	if err := s.store.FillSummaryAccumulator(s.summaryAccumulator); err != nil {
 		return domain.Summary{}, err
 	}
 
+	acc := s.summaryAccumulator
 	sum := domain.Summary{
-		Available: counts[domain.StatusAvailable],
-		Reserved:  counts[domain.StatusReserved],
-		Allocated: counts[domain.StatusAllocated],
-		Split:     counts[domain.StatusSplit],
+		Available: acc.StatusCounts[domain.StatusAvailable],
+		Reserved:  acc.StatusCounts[domain.StatusReserved],
+		Allocated: acc.StatusCounts[domain.StatusAllocated],
+		Split:     acc.StatusCounts[domain.StatusSplit],
+		ByDepth:   acc.ByDepth,
+		ByPrefix:  acc.ByPrefix,
 	}
 	sum.Total = sum.Available + sum.Reserved + sum.Allocated + sum.Split
 	sum.Occupied = sum.Allocated + sum.Reserved
@@ -31,7 +25,5 @@ func (s *Service) Summary() (domain.Summary, error) {
 	if sum.Total > 0 {
 		sum.Utilization = float64(sum.Occupied) / float64(sum.Total)
 	}
-	sum.ByDepth = byDepth
-	sum.ByPrefix = byPrefix
 	return sum, nil
 }

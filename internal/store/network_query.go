@@ -69,6 +69,31 @@ func networkWhere(f domain.NetworkFilter) (string, []any) {
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
+// FillSummaryAccumulator runs the summary aggregates and adds their rows to
+// the supplied accumulator.
+func (s *Store) FillSummaryAccumulator(acc *domain.SummaryAccumulator) error {
+	counts, err := s.SummaryCounts()
+	if err != nil {
+		return err
+	}
+	for status, count := range counts {
+		acc.StatusCounts[status] += count
+	}
+
+	byDepth, err := s.SummaryByDepth()
+	if err != nil {
+		return err
+	}
+	acc.ByDepth = append(acc.ByDepth, byDepth...)
+
+	byPrefix, err := s.SummaryByPrefix()
+	if err != nil {
+		return err
+	}
+	acc.ByPrefix = append(acc.ByPrefix, byPrefix...)
+	return nil
+}
+
 // SummaryCounts returns the per-status totals across all networks.
 func (s *Store) SummaryCounts() (map[domain.Status]int64, error) {
 	rows, err := s.db.Query(`SELECT status, COUNT(*) FROM networks GROUP BY status`)
