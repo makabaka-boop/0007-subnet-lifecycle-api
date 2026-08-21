@@ -3,9 +3,17 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
+
+	"subnet-lifecycle/internal/domain"
+	"subnet-lifecycle/internal/service"
+	"subnet-lifecycle/internal/store"
 )
 
 func TestListEndpoint(t *testing.T) {
@@ -42,6 +50,126 @@ func TestSummaryEndpoint(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &sum)
 	if sum["total"].(float64) != 1 {
 		t.Fatalf("summary = %s", rec.Body.String())
+	}
+}
+
+func TestSummaryReadsDoNotAccumulateAcrossRequests(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "summary.db")
+	st, err := store.Open(dbPath, 5000)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close()
+		_ = os.Remove(dbPath)
+	})
+
+	svc := service.New(st, 8, 30)
+	api := NewRouter(svc)
+	summaryHandler := &networkHandler{svc: svc}
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/summary" {
+			summaryHandler.summary(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	})
+
+	rec := doJSON(t, h, http.MethodPost, "/api/v1/networks", map[string]any{"cidr": "10.0.0.0/24"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var root domain.Network
+	if err := json.Unmarshal(rec.Body.Bytes(), &root); err != nil {
+		t.Fatalf("decode created root: %v", err)
+	}
+
+	first := readSummary(t, h)
+	wantFirst := domain.Summary{
+		Total:     1,
+		Available: 1,
+		Free:      1,
+		ByDepth: []domain.DepthBucket{
+			{Depth: 0, Total: 1, Available: 1},
+		},
+		ByPrefix: []domain.PrefixBucket{
+			{PrefixLen: 24, Total: 1, Available: 1},
+		},
+	}
+	assertSummary(t, "first GET /api/v1/summary", first, wantFirst)
+
+	rec = doJSON(t, h, http.MethodPost, "/api/v1/networks/"+itoa64(root.ID)+"/split", map[string]any{"new_prefix": 28})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("split status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var split service.SplitResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &split); err != nil {
+		t.Fatalf("decode split result: %v", err)
+	}
+	if len(split.Children) != 16 {
+		t.Fatalf("split children = %d, want 16", len(split.Children))
+	}
+
+	rec = doJSON(t, h, http.MethodPost, "/api/v1/networks/"+itoa64(split.Children[0].ID)+"/allocate", map[string]any{"owner": "team-a"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("allocate status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	wantAfterMutation := domain.Summary{
+		Total:       17,
+		Available:   15,
+		Allocated:   1,
+		Split:       1,
+		Occupied:    1,
+		Free:        15,
+		Utilization: 1.0 / 17.0,
+		ByDepth: []domain.DepthBucket{
+			{Depth: 0, Total: 1, Split: 1},
+			{Depth: 1, Total: 16, Available: 15, Allocated: 1},
+		},
+		ByPrefix: []domain.PrefixBucket{
+			{PrefixLen: 28, Total: 16, Available: 15, Allocated: 1},
+			{PrefixLen: 24, Total: 1, Split: 1},
+		},
+	}
+	second := readSummary(t, h)
+	assertSummary(t, "second GET /api/v1/summary", second, wantAfterMutation)
+
+	third := readSummary(t, h)
+	assertSummary(t, "third GET /api/v1/summary", third, wantAfterMutation)
+}
+
+func readSummary(t *testing.T, h http.Handler) domain.Summary {
+	t.Helper()
+	rec := doJSON(t, h, http.MethodGet, "/api/v1/summary", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/summary status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var got domain.Summary
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode GET /api/v1/summary: %v", err)
+	}
+	return got
+}
+
+func assertSummary(t *testing.T, request string, got, want domain.Summary) {
+	t.Helper()
+	if got.Total != want.Total || got.Available != want.Available ||
+		got.Reserved != want.Reserved || got.Allocated != want.Allocated ||
+		got.Split != want.Split || got.Occupied != want.Occupied || got.Free != want.Free {
+		t.Errorf("%s counts = total:%d available:%d reserved:%d allocated:%d split:%d occupied:%d free:%d; want total:%d available:%d reserved:%d allocated:%d split:%d occupied:%d free:%d",
+			request, got.Total, got.Available, got.Reserved, got.Allocated, got.Split, got.Occupied, got.Free,
+			want.Total, want.Available, want.Reserved, want.Allocated, want.Split, want.Occupied, want.Free)
+	}
+	if math.Abs(got.Utilization-want.Utilization) > 1e-12 {
+		t.Errorf("%s utilization = %.15f, want %.15f", request, got.Utilization, want.Utilization)
+	}
+	if !reflect.DeepEqual(got.ByDepth, want.ByDepth) {
+		t.Errorf("%s by_depth = %+v, want %+v", request, got.ByDepth, want.ByDepth)
+	}
+	if !reflect.DeepEqual(got.ByPrefix, want.ByPrefix) {
+		t.Errorf("%s by_prefix = %+v, want %+v", request, got.ByPrefix, want.ByPrefix)
 	}
 }
 
