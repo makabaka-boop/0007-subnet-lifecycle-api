@@ -79,7 +79,12 @@ func (e *changeDetailEncoder) encode(detail any) []byte {
 	if err := json.NewEncoder(&e.buf).Encode(detail); err != nil {
 		return nil
 	}
-	return e.buf.Bytes()
+	// Detach from the reused buffer: without copying, every DetailPayload
+	// returned from this encoder would alias the same backing array, so a
+	// later Reset/Encode in the loop would silently overwrite prior rows
+	// (and leave tails from longer encodings), corrupting change_log.detail
+	// for batched operations such as Split.
+	return bytes.Clone(e.buf.Bytes())
 }
 
 func (e *changeDetailEncoder) changeLog(netID int64, action string, before, after domain.Status, ownerBefore, ownerAfter *string, detail any, requestID string) domain.ChangeLog {
