@@ -15,6 +15,12 @@ import (
 
 func newTestServer(t *testing.T) http.Handler {
 	t.Helper()
+	h, _ := newTestServerWithStore(t)
+	return h
+}
+
+func newTestServerWithStore(t *testing.T) (http.Handler, *store.Store) {
+	t.Helper()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "test.db")
 	st, err := store.Open(dbPath, 5000)
@@ -22,7 +28,7 @@ func newTestServer(t *testing.T) http.Handler {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { st.Close(); os.Remove(dbPath) })
-	return NewRouter(service.New(st, 8, 30))
+	return NewRouter(service.New(st, 8, 30)), st
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
