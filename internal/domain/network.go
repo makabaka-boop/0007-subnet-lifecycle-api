@@ -43,16 +43,17 @@ type Network struct {
 
 // ChangeLog records one auditable mutation of a network.
 type ChangeLog struct {
-	ID           int64     `json:"id"`
-	NetworkID    int64     `json:"network_id"`
-	Action       string    `json:"action"`
-	BeforeStatus Status    `json:"before_status"`
-	AfterStatus  Status    `json:"after_status"`
-	OwnerBefore  *string   `json:"owner_before,omitempty"`
-	OwnerAfter   *string   `json:"owner_after,omitempty"`
-	Detail       string    `json:"detail"`
-	RequestID    string    `json:"request_id"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID            int64     `json:"id"`
+	NetworkID     int64     `json:"network_id"`
+	Action        string    `json:"action"`
+	BeforeStatus  Status    `json:"before_status"`
+	AfterStatus   Status    `json:"after_status"`
+	OwnerBefore   *string   `json:"owner_before,omitempty"`
+	OwnerAfter    *string   `json:"owner_after,omitempty"`
+	Detail        string    `json:"detail"`
+	DetailPayload []byte    `json:"-"`
+	RequestID     string    `json:"request_id"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // Node is a network plus its children, used for the tree endpoint.

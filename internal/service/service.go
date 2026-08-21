@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"time"
@@ -69,19 +70,35 @@ type SplitResult struct {
 
 func (s *Service) now() time.Time { return s.clock() }
 
-func changeLog(netID int64, action string, before, after domain.Status, ownerBefore, ownerAfter *string, detail any, requestID string) domain.ChangeLog {
-	d, _ := json.Marshal(detail)
-	return domain.ChangeLog{
-		NetworkID:    netID,
-		Action:       action,
-		BeforeStatus: before,
-		AfterStatus:  after,
-		OwnerBefore:  ownerBefore,
-		OwnerAfter:   ownerAfter,
-		Detail:       string(d),
-		RequestID:    requestID,
-		CreatedAt:    time.Now().UTC(),
+type changeDetailEncoder struct {
+	buf bytes.Buffer
+}
+
+func (e *changeDetailEncoder) encode(detail any) []byte {
+	e.buf.Reset()
+	if err := json.NewEncoder(&e.buf).Encode(detail); err != nil {
+		return nil
 	}
+	return e.buf.Bytes()
+}
+
+func (e *changeDetailEncoder) changeLog(netID int64, action string, before, after domain.Status, ownerBefore, ownerAfter *string, detail any, requestID string) domain.ChangeLog {
+	return domain.ChangeLog{
+		NetworkID:     netID,
+		Action:        action,
+		BeforeStatus:  before,
+		AfterStatus:   after,
+		OwnerBefore:   ownerBefore,
+		OwnerAfter:    ownerAfter,
+		DetailPayload: e.encode(detail),
+		RequestID:     requestID,
+		CreatedAt:     time.Now().UTC(),
+	}
+}
+
+func changeLog(netID int64, action string, before, after domain.Status, ownerBefore, ownerAfter *string, detail any, requestID string) domain.ChangeLog {
+	var encoder changeDetailEncoder
+	return encoder.changeLog(netID, action, before, after, ownerBefore, ownerAfter, detail, requestID)
 }
 
 // tx runs fn inside a transaction with commit/rollback handling.

@@ -27,13 +27,44 @@ func scanChange(row interface{ Scan(...any) error }) (domain.ChangeLog, error) {
 
 // InsertChange appends one change_log row inside the given transaction.
 func (s *Store) InsertChange(tx *sql.Tx, c domain.ChangeLog) error {
-	_, err := tx.Exec(`
+	return s.InsertChanges(tx, []domain.ChangeLog{c})
+}
+
+// InsertChanges appends change_log rows inside the given transaction.
+func (s *Store) InsertChanges(tx *sql.Tx, changes []domain.ChangeLog) error {
+	if len(changes) == 0 {
+		return nil
+	}
+
+	stmt, err := tx.Prepare(`
 INSERT INTO change_log (network_id, action, before_status, after_status,
 	owner_before, owner_after, detail, request_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.NetworkID, c.Action, string(c.BeforeStatus), string(c.AfterStatus),
-		c.OwnerBefore, c.OwnerAfter, c.Detail, c.RequestID, c.CreatedAt)
-	return err
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, c := range changes {
+		detail := c.Detail
+		if c.DetailPayload != nil {
+			detail = string(c.DetailPayload)
+		}
+		if _, err := stmt.Exec(
+			c.NetworkID,
+			c.Action,
+			string(c.BeforeStatus),
+			string(c.AfterStatus),
+			c.OwnerBefore,
+			c.OwnerAfter,
+			detail,
+			c.RequestID,
+			c.CreatedAt,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ListChangesByNetwork returns change rows for one network, newest first,
