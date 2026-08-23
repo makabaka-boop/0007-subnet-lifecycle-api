@@ -16,6 +16,7 @@ const (
 	CodeLeafRequired     ErrorCode = "leaf_required"
 	CodeCapacityExceeded ErrorCode = "capacity_exceeded"
 	CodeInvalidQuery     ErrorCode = "invalid_query"
+	CodeRequestCancelled ErrorCode = "request_cancelled"
 	CodeInternal         ErrorCode = "internal"
 )
 
@@ -43,6 +44,10 @@ func HTTPStatus(code ErrorCode) int {
 	case CodeNetworkOverlap, CodeNotContained, CodeInvalidState,
 		CodeLeafRequired, CodeCapacityExceeded:
 		return 409
+	case CodeRequestCancelled:
+		// 499 Client Closed Request: the caller abandoned the in-flight
+		// request before the server could report an outcome.
+		return 499
 	default:
 		return 500
 	}

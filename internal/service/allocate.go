@@ -68,19 +68,27 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string, cont
 
 	if req.DryRun {
 		if err := requestCtx.Err(); err != nil {
-			return domain.Network{}, err
+			return domain.Network{}, mapContextError(err)
 		}
 		return result, nil
 	}
 
+	// Honour client cancellation before persisting: a request that was
+	// cancelled after delivery must not report success nor leave an
+	// allocation or audit row behind. The request context (not a fresh
+	// background context) is threaded through the transaction and store
+	// calls so the existing preflight checks abort before any write.
+	if err := requestCtx.Err(); err != nil {
+		return domain.Network{}, mapContextError(err)
+	}
+
 	// Persist the validated state and its audit record atomically.
-	persistenceCtx := context.Background()
 	err = s.tx(func(tx *sql.Tx) error {
-		if err := s.store.UpdateNetworkStatus(tx, n.ID, target, purpose, &owner, s.now(), persistenceCtx); err != nil {
+		if err := s.store.UpdateNetworkStatus(tx, n.ID, target, purpose, &owner, s.now(), requestCtx); err != nil {
 			return err
 		}
 		if req.ExpiresAt != nil {
-			if err := s.store.UpdateNetworkExpiry(tx, n.ID, req.ExpiresAt, s.now(), persistenceCtx); err != nil {
+			if err := s.store.UpdateNetworkExpiry(tx, n.ID, req.ExpiresAt, s.now(), requestCtx); err != nil {
 				return err
 			}
 		}
@@ -92,10 +100,28 @@ func (s *Service) Allocate(id int64, req AllocateRequest, requestID string, cont
 				"before_status": oldStatus,
 				"snapshot":      result.Snapshot(),
 			}, requestID)
-		return s.store.InsertChange(tx, cl, persistenceCtx)
-	}, persistenceCtx)
+		return s.store.InsertChange(tx, cl, requestCtx)
+	}, requestCtx)
 	if err != nil {
-		return domain.Network{}, err
+		return domain.Network{}, mapContextError(err)
 	}
 	return result, nil
+}
+
+// mapContextError translates a context cancellation or deadline error into a
+// stable domain error so the HTTP layer can map it to a client-facing status
+// instead of a generic internal failure. Non-context errors are returned
+// unchanged so callers do not need to branch on the cause themselves.
+func mapContextError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch err {
+	case context.Canceled:
+		return domain.NewError(domain.CodeRequestCancelled, "request was cancelled")
+	case context.DeadlineExceeded:
+		return domain.NewError(domain.CodeRequestCancelled, "request timed out")
+	default:
+		return err
+	}
 }
