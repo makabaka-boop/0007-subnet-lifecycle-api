@@ -64,16 +64,17 @@ func (s *Store) UpdateNetworkStatus(tx *sql.Tx, id int64, status domain.Status, 
 	return err
 }
 
-// UpdateNetworkExpiry sets the expires_at column for a network.
+// UpdateNetworkExpiry sets the expires_at column for a network. A nil expiresAt
+// clears the column (a reservation without an expiry is open-ended) instead of
+// dereferencing a nil pointer.
 func (s *Store) UpdateNetworkExpiry(tx *sql.Tx, id int64, expiresAt *time.Time, updatedAt time.Time) error {
-	params := []any{
-		expiresAt.UTC(),
-		updatedAt.UTC(),
-		id,
+	var expiryVal any
+	if expiresAt != nil {
+		expiryVal = expiresAt.UTC()
 	}
 	_, err := tx.Exec(
 		`UPDATE networks SET expires_at = ?, updated_at = ? WHERE id = ?`,
-		params...)
+		expiryVal, updatedAt.UTC(), id)
 	return err
 }
 
