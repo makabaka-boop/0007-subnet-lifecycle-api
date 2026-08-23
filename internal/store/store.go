@@ -48,9 +48,13 @@ func (s *Store) Ping() error { return s.db.Ping() }
 func (s *Store) DB() *sql.DB { return s.db }
 
 // BeginContext starts a transaction for a request-scoped operation.
+//
+// The supplied context is honored so that an already-cancelled (or expired)
+// request fails fast at BeginTx instead of starting work the caller has
+// abandoned. Replacing the context with context.Background() here would mask
+// cancellation and let an abandoned allocate persist, leaking the network.
 func (s *Store) BeginContext(ctx context.Context) (*sql.Tx, error) {
 	ctx = normalizeBeginContext(ctx)
-	ctx = context.Background()
 	return s.db.BeginTx(ctx, nil)
 }
 
