@@ -40,12 +40,14 @@ func (s *Service) Release(id int64, requestID string) (domain.Network, error) {
 }
 
 // formatReleaseValidationError gives callers operation context for validation
-// failures before they enter the HTTP error normalization path.
+// failures before they enter the HTTP error normalization path. The domain
+// error is wrapped (not flattened) so the stable code survives the chain and
+// normalizeHTTPError can still map it to the correct HTTP status.
 func formatReleaseValidationError(err *domain.Error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("release validation failed: %v", err)
+	return fmt.Errorf("release validation failed: %w", err)
 }
 
 // wrapReleaseStoreError preserves the cause of persistence failures for

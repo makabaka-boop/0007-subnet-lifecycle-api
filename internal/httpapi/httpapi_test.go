@@ -96,6 +96,57 @@ func TestFullLifecycleFlow(t *testing.T) {
 	}
 }
 
+func TestReleaseAvailableNetworkReturnsInvalidStateConflict(t *testing.T) {
+	h := newTestServer(t)
+
+	created := doJSON(t, h, "POST", "/api/v1/networks", map[string]any{"cidr": "10.20.0.0/24"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", created.Code, created.Body.String())
+	}
+	var network struct {
+		ID     int64  `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &network); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if network.ID == 0 || network.Status != "available" {
+		t.Fatalf("created network = %s", created.Body.String())
+	}
+
+	released := doJSON(t, h, "POST", "/api/v1/networks/"+itoa64(network.ID)+"/release", nil)
+	if released.Code != http.StatusConflict {
+		t.Fatalf("release status = %d body=%s", released.Code, released.Body.String())
+	}
+	var problem struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(released.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("decode release error response: %v", err)
+	}
+	if problem.Code != "invalid_state" {
+		t.Fatalf("release error code = %q, want invalid_state (body=%s)", problem.Code, released.Body.String())
+	}
+	if problem.Message == "" {
+		t.Fatal("release error message is empty")
+	}
+
+	got := doJSON(t, h, "GET", "/api/v1/networks/"+itoa64(network.ID), nil)
+	if got.Code != http.StatusOK {
+		t.Fatalf("get status = %d body=%s", got.Code, got.Body.String())
+	}
+	var after struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &after); err != nil {
+		t.Fatalf("decode get response: %v", err)
+	}
+	if after.Status != "available" {
+		t.Fatalf("network status after rejected release = %q, want available", after.Status)
+	}
+}
+
 func itoa64(n int64) string {
 	if n == 0 {
 		return "0"
